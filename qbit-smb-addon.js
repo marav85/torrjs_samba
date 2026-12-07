@@ -32,16 +32,29 @@
                     vertical-align: middle;
                     letter-spacing: 0.3px;
                 }
+                .badge-imax-top {
+                    display: inline-block;
+                    background-color: #2563eb;
+                    color: #ffffff;
+                    font-weight: 700;
+                    font-size: 0.78em;
+                    padding: 2px 6px;
+                    border-radius: 4px;
+                    margin-right: 6px;
+                    vertical-align: middle;
+                    letter-spacing: 0.3px;
+                }
             </style>
         `;
         $('body').append(css);
     }
 
-    // --- 2. Логика определения TCL TOP и OLED TOP по названию раздачи ---
+    // --- 2. Логика определения TCL TOP, OLED TOP и IMAX по названию раздачи ---
     function analyzeRelease(title) {
         var t = String(title || '');
+        var isImax = /\bimax\b/i.test(t);
         var is4k = /(2160p|4k|uhd)/i.test(t);
-        if (!is4k) return { tcl: false, oled: false };
+        if (!is4k) return { tcl: false, oled: false, imax: isImax };
 
         var hasDV = /\b(dv|dovi|dolby\s*vision)\b/i.test(t);
         var hasHDR10Plus = /hdr10\+|hdr10plus/i.test(t);
@@ -60,7 +73,7 @@
             }
         }
 
-        return { tcl: tclTop, oled: oledTop };
+        return { tcl: tclTop, oled: oledTop, imax: isImax };
     }
 
     function decorateTorrentCards() {
@@ -81,6 +94,9 @@
             }
             if (res.oled) {
                 badgesHtml += '<span class="badge-oled-top">★ OLED TOP</span>';
+            }
+            if (res.imax) {
+                badgesHtml += '<span class="badge-imax-top">IMAX</span>';
             }
 
             if (badgesHtml) {
