@@ -3,20 +3,188 @@
 
     var MEDIA_EXT = ['mp4', 'mkv', 'avi', 'mov', 'webm', 'ts', 'm4v', 'mpg', 'mpeg'];
 
+    // --- 1. Стили для цветных бейджей ---
+    function injectBadgeStyles() {
+        if ($('#qbit-custom-badges-style').length) return;
+        var css = `
+            <style id="qbit-custom-badges-style">
+                .badge-tcl-top {
+                    display: inline-block;
+                    background-color: #16a34a;
+                    color: #ffffff;
+                    font-weight: 700;
+                    font-size: 0.78em;
+                    padding: 2px 6px;
+                    border-radius: 4px;
+                    margin-right: 6px;
+                    vertical-align: middle;
+                    letter-spacing: 0.3px;
+                }
+                .badge-oled-top {
+                    display: inline-block;
+                    background-color: #eab308;
+                    color: #111827;
+                    font-weight: 700;
+                    font-size: 0.78em;
+                    padding: 2px 6px;
+                    border-radius: 4px;
+                    margin-right: 6px;
+                    vertical-align: middle;
+                    letter-spacing: 0.3px;
+                }
+            </style>
+        `;
+        $('body').append(css);
+    }
+
+    // --- 2. Логика определения TCL TOP и OLED TOP по названию раздачи ---
+    function analyzeRelease(title) {
+        var t = String(title || '');
+        var is4k = /(2160p|4k|uhd)/i.test(t);
+        if (!is4k) return { tcl: false, oled: false };
+
+        var hasDV = /\b(dv|dovi|dolby\s*vision)\b/i.test(t);
+        var hasHDR10Plus = /hdr10\+|hdr10plus/i.test(t);
+        var isP5 = /\b(p5|profile\s*5)\b/i.test(t);
+        var isFEL = /\bfel\b/i.test(t);
+        var isHybridOrP8 = /\b(hybrid|p8|profile\s*8)\b/i.test(t);
+
+        var tclTop = hasDV || hasHDR10Plus;
+
+        var oledTop = false;
+        if (hasHDR10Plus) {
+            oledTop = true;
+        } else if (hasDV && !isP5 && !isFEL) {
+            if (isHybridOrP8 || !/profile\s*[57]/i.test(t)) {
+                oledTop = true;
+            }
+        }
+
+        return { tcl: tclTop, oled: oledTop };
+    }
+
+    function decorateTorrentCards() {
+        $('.torrent-item').each(function () {
+            var $item = $(this);
+            if ($item.data('badges-checked')) return;
+            $item.data('badges-checked', true);
+
+            var $titleEl = $item.find('.torrent-item__title');
+            if (!$titleEl.length) return;
+
+            var rawTitle = $titleEl.text();
+            var res = analyzeRelease(rawTitle);
+
+            var badgesHtml = '';
+            if (res.tcl) {
+                badgesHtml += '<span class="badge-tcl-top">★ TCL TOP</span>';
+            }
+            if (res.oled) {
+                badgesHtml += '<span class="badge-oled-top">★ OLED TOP</span>';
+            }
+
+            if (badgesHtml) {
+                $titleEl.prepend(badgesHtml);
+            }
+        });
+    }
+
+    function playTorrentViaSmb(torrentId) {
+        var baseUrl = (Lampa.Storage.field('lmetorrentqBittorentUrl') || '').replace(/\/+$/, '');
+        var apiKey = Lampa.Storage.field('lmetorrentqBittorentApiKey') || '';
+        var smbBase = (Lampa.Storage.field('lmetorrentqBittorentSmbUrl') || 'smb://192.168.1.100/Movies/complete').replace(/\/+$/, '');
+
+        if (!baseUrl || !apiKey) {
+            Lampa.Bell.push({ text: 'Не настроен URL или API Key qBittorrent' });
+            return;
+        }
+
+        $.ajax({
+            url: baseUrl + '/api/v2/torrents/files?hash=' + encodeURIComponent(torrentId),
+            method: 'GET',
+            headers: { 'Authorization': 'Bearer ' + apiKey },
+            success: function (files) {
+                if (!Array.isArray(files) || !files.length) {
+                    Lampa.Bell.push({ text: 'Файлы в торренте не найдены' });
+                    return;
+                }
+
+                var mediaFiles = files.filter(function (f) {
+                    var ext = String(f.name || '').split('.').pop().toLowerCase();
+                    return MEDIA_EXT.indexOf(ext) >= 0;
+                });
+
+                if (!mediaFiles.length) {
+                    Lampa.Bell.push({ text: 'Видеофайлы не найдены' });
+                    return;
+                }
+
+                mediaFiles.sort(function (a, b) {
+                    return String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+                });
+
+                var playlist = mediaFiles.map(function (f) {
+                    var encodedPath = String(f.name).split('/').map(encodeURIComponent).join('/');
+                    return {
+                        url: smbBase + '/' + encodedPath,
+                        title: String(f.name).split('/').pop(),
+                        timeline: false
+                    };
+                });
+
+                if (playlist.length === 1) {
+                    Lampa.Player.play(playlist[0]);
+                    return;
+                }
+
+                var items = playlist.map(function (item, idx) {
+                    var sizeText = mediaFiles[idx].size ? Lampa.Utils.bytesToSize(mediaFiles[idx].size) : '';
+                    var progress = Math.round((mediaFiles[idx].progress || 0) * 100);
+                    return {
+                        title: '🎬 ' + item.title,
+                        subtitle: progress + '% • ' + sizeText,
+                        index: idx
+                    };
+                });
+
+                Lampa.Select.show({
+                    title: 'Выберите файл (SMB)',
+                    items: items,
+                    onSelect: function (selected) {
+                        Lampa.Player.play(playlist[selected.index]);
+                        Lampa.Player.playlist(playlist);
+                    },
+                    onBack: function () {
+                        Lampa.Controller.toggle('content');
+                    }
+                });
+            },
+            error: function () {
+                Lampa.Bell.push({ text: 'Ошибка получения списка файлов от qBittorrent' });
+            }
+        });
+    }
+    // --- 3. Инициализация настроек и перехват меню ---
     function initSmbAddon() {
-        // 1. Добавляем поле "Путь SMB" в настройки qBittorrent (раздел Tweak)
+        injectBadgeStyles();
+
+        var observer = new MutationObserver(function () {
+            decorateTorrentCards();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+
         Lampa.SettingsApi.addParam({
             component: 'lmetorrent',
             param: {
                 name: 'lmetorrentqBittorentSmbUrl',
                 type: 'input',
-                placeholder: 'smb://192.168.1.100/Movies',
+                placeholder: 'smb://192.168.1.100/Movies/complete',
                 values: '',
-                default: 'smb://192.168.1.100/Movies'
+                default: 'smb://192.168.1.100/Movies/complete'
             },
             field: {
-                name: 'SMB URL (папка Movies)',
-                description: 'Например: smb://192.168.1.100/Movies'
+                name: 'SMB URL (папка complete)',
+                description: 'Например: smb://192.168.1.100/Movies/complete'
             },
             onRender: function (item) {
                 if (Lampa.Storage.field('lmetorrentSelect') === 'qBittorent' && Lampa.Storage.field('lmetorrentqBittorentTweak') === true) {
@@ -30,88 +198,6 @@
             }
         });
 
-        // 2. Функция получения файлов торрента из qBittorrent API и запуска по SMB
-        function playTorrentViaSmb(torrentId, torrentTitle) {
-            var baseUrl = (Lampa.Storage.field('lmetorrentqBittorentUrl') || '').replace(/\/+$/, '');
-            var apiKey = Lampa.Storage.field('lmetorrentqBittorentApiKey') || '';
-            var smbBase = (Lampa.Storage.field('lmetorrentqBittorentSmbUrl') || 'smb://192.168.1.100/Movies').replace(/\/+$/, '');
-
-            if (!baseUrl || !apiKey) {
-                Lampa.Bell.push({ text: 'Не настроен URL или API Key qBittorrent' });
-                return;
-            }
-
-            $.ajax({
-                url: baseUrl + '/api/v2/torrents/files?hash=' + encodeURIComponent(torrentId),
-                method: 'GET',
-                headers: {
-                    'Authorization': 'Bearer ' + apiKey
-                },
-                success: function (files) {
-                    if (!Array.isArray(files) || !files.length) {
-                        Lampa.Bell.push({ text: 'Файлы в торренте не найдены' });
-                        return;
-                    }
-
-                    var mediaFiles = files.filter(function (f) {
-                        var ext = String(f.name || '').split('.').pop().toLowerCase();
-                        return MEDIA_EXT.indexOf(ext) >= 0;
-                    });
-
-                    if (!mediaFiles.length) {
-                        Lampa.Bell.push({ text: 'Видеофайлы не найдены' });
-                        return;
-                    }
-
-                    // Сортируем серии по имени
-                    mediaFiles.sort(function (a, b) {
-                        return String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
-                    });
-
-                    var playlist = mediaFiles.map(function (f) {
-                        // Кодируем каждый сегмент пути, сохраняя слэши
-                        var encodedPath = String(f.name).split('/').map(encodeURIComponent).join('/');
-                        return {
-                            url: smbBase + '/' + encodedPath,
-                            title: String(f.name).split('/').pop(),
-                            timeline: false
-                        };
-                    });
-
-                    if (playlist.length === 1) {
-                        Lampa.Player.play(playlist[0]);
-                        return;
-                    }
-
-                    var items = playlist.map(function (item, idx) {
-                        var sizeText = mediaFiles[idx].size ? Lampa.Utils.bytesToSize(mediaFiles[idx].size) : '';
-                        var progress = Math.round((mediaFiles[idx].progress || 0) * 100);
-                        return {
-                            title: '🎬 ' + item.title,
-                            subtitle: progress + '% • ' + sizeText,
-                            index: idx
-                        };
-                    });
-
-                    Lampa.Select.show({
-                        title: 'Выберите файл (SMB)',
-                        items: items,
-                        onSelect: function (selected) {
-                            Lampa.Player.play(playlist[selected.index]);
-                            Lampa.Player.playlist(playlist);
-                        },
-                        onBack: function () {
-                            Lampa.Controller.toggle('content');
-                        }
-                    });
-                },
-                error: function () {
-                    Lampa.Bell.push({ text: 'Ошибка получения списка файлов от qBittorrent' });
-                }
-            });
-        }
-
-        // 3. Перехватываем Lampa.Select.show, чтобы добавить пункт "Смотреть (SMB)" в меню торрента
         var origSelectShow = Lampa.Select.show;
         Lampa.Select.show = function (params) {
             if (Lampa.Storage.field('lmetorrentSelect') === 'qBittorent' && params && Array.isArray(params.items)) {
@@ -119,7 +205,6 @@
                 var hasSmb = params.items.some(function (i) { return i && i.action === 'play_smb'; });
 
                 if (hasResume && !hasSmb && params.title) {
-                    // Ищем торрент по имени из заголовка модального окна
                     var baseUrl = (Lampa.Storage.field('lmetorrentqBittorentUrl') || '').replace(/\/+$/, '');
                     var apiKey = Lampa.Storage.field('lmetorrentqBittorentApiKey') || '';
 
@@ -136,7 +221,7 @@
                                         return t.name === params.title || params.title.indexOf(t.name) >= 0;
                                     });
                                     if (found) {
-                                        playTorrentViaSmb(found.hash, found.name);
+                                        playTorrentViaSmb(found.hash);
                                     } else {
                                         Lampa.Bell.push({ text: 'Не удалось определить хэш торрента' });
                                     }
