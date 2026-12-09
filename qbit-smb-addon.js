@@ -49,7 +49,38 @@
         $('body').append(css);
     }
 
-    // --- 2. Логика определения TCL TOP, OLED TOP и IMAX по названию раздачи ---
+    // --- 2. Проверка на образ диска (BDMV / ISO / чистый Blu-Ray без Remux/Rip) ---
+    function isDiscImageRelease(title) {
+        var t = String(title || '');
+
+        // Явные маркеры образов дисков
+        if (/\b(bdmv|certificate|iso|blu-?ray\s*disc|full\s*blu-?ray)\b/i.test(t)) {
+            return true;
+        }
+
+        // Если в названии есть "Blu-Ray" / "BluRay", но при этом НЕТ "Remux" или "Rip"
+        // (например: "... / Blu-Ray (2160p)" или "... [UHD Blu-Ray]")
+        var hasBluRayWord = /\bblu-?ray\b/i.test(t);
+        var hasSingleFileMarker = /(remux|rip|web-?dl|hdtv)/i.test(t);
+
+        if (hasBluRayWord && !hasSingleFileMarker) {
+            return true;
+        }
+
+        return false;
+    }
+
+    // --- 3. Проверка на "Только украинский перевод" ---
+    function isUkrOnlyRelease(fullText) {
+        var t = String(fullText || '');
+        var hasUkr = /(^|[^a-zа-яёієїґ0-9])(ukr|ua|укр|украинск[а-яё]*|українськ[а-яёієїґ]*)([^a-zа-яёієїґ0-9]|$)/i.test(t);
+        if (!hasUkr) return false;
+
+        var hasRus = /(^|[^a-zа-яё0-9])(rus|рус|русск[а-яё]*|дубляж|продубляж|лицензия|пм|пд|лм|лд|ао|ло|mvo|dvo|avo|lostfilm|hdrezka|rezka|jaskier|tvshows|rhs|red\s*head\s*sound|пифагор|мостфильм|мосфильм|кубик|ньюстудио|newstudio|novamedia|baibako|alexfilm|coldfilm|kerob|collaps|субтитры\s*рус)([^a-zа-яё0-9]|$)/i.test(t);
+        return !hasRus;
+    }
+
+    // --- 4. Логика определения TCL TOP, OLED TOP и IMAX ---
     function analyzeRelease(title) {
         var t = String(title || '');
         var isImax = /\bimax\b/i.test(t);
@@ -59,7 +90,7 @@
         var hasDV = /\b(dv|dovi|dolby\s*vision)\b/i.test(t);
         var hasHDR10Plus = /hdr10\+|hdr10plus/i.test(t);
         var isP5 = /\b(p5|profile\s*5)\b/i.test(t);
-        var isFEL = /\bfel\b/i.test(t);
+        var isP7OrFEL = /\b(p7|profile\s*7|fel)\b/i.test(t);
         var isHybridOrP8 = /\b(hybrid|p8|profile\s*8)\b/i.test(t);
 
         var tclTop = hasDV || hasHDR10Plus;
@@ -67,8 +98,8 @@
         var oledTop = false;
         if (hasHDR10Plus) {
             oledTop = true;
-        } else if (hasDV && !isP5 && !isFEL) {
-            if (isHybridOrP8 || !/profile\s*[57]/i.test(t)) {
+        } else if (hasDV && !isP5 && !isP7OrFEL) {
+            if (isHybridOrP8 || !/\b(p[57]|profile\s*[57])\b/i.test(t)) {
                 oledTop = true;
             }
         }
@@ -86,6 +117,14 @@
             if (!$titleEl.length) return;
 
             var rawTitle = $titleEl.text();
+            var fullCardText = $item.text();
+
+            // Скрываем образы Blu-Ray дисков (папки BDMV/ISO) и раздачи только с укр. переводом
+            if (isDiscImageRelease(rawTitle) || isUkrOnlyRelease(fullCardText)) {
+                $item.hide();
+                return;
+            }
+
             var res = analyzeRelease(rawTitle);
 
             var badgesHtml = '';
@@ -180,6 +219,7 @@
             }
         });
     }
+
     // --- 3. Инициализация настроек и перехват меню ---
     function initSmbAddon() {
         injectBadgeStyles();
